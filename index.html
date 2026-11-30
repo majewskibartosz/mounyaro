@@ -621,7 +621,7 @@
 /* Which build this page is. Kept in step with CACHE in sw.js on every release
    and shown in the footer, so "am I looking at the new version?" is answered by
    reading it rather than by comparing what moved on the screen. */
-var BUILD = "mj-v212";
+var BUILD = "mj-v213";
 /* =========================================================================
    I18N — Polish + English dictionary
    ========================================================================= */
@@ -1070,6 +1070,8 @@ var I18N = (function(){
     "weight.waistCm":{pl:"Obwód pasa (cm)",en:"Waist (cm)"},
     "weight.waist":{pl:"Obwód pasa",en:"Waist"},
     "weight.waistTotal":{pl:"Zmiana pasa",en:"Waist change"},
+    "weight.avg7":{pl:"śr. 7 dni",en:"7-day avg"},
+    "weight.avgOf":{pl:"śr. z {n} dnia|śr. z {n} dni|śr. z {n} dni",en:"avg of {n} day|avg of {n} days"},
     "weight.legendWaist":{pl:"Przerywana linia = obwód pasa (cm, prawa oś)",en:"Dashed line = waist (cm, right axis)"},
     "corr.waist":{pl:"Obwód pasa",en:"Waist"},
     "corr.energy":{pl:"Energia",en:"Energy"},
@@ -2616,6 +2618,70 @@ var DOMAIN = (function(){
              cur:cur, first:first, diff:cur-first,
              pct: first>0 ? (cur-first)/first*100 : 0 };
   }
+  // Weight is weighed daily and read weekly: one morning swings by a kilo or
+  // more with water and salt, so the figure that counts is a mean over days.
+  // DAYS, not entries -- two weigh-ins on one day are that day's mean, so
+  // stepping on the scale twice cannot pull the week towards that morning.
+  // Rows with no weight (a tape measure on its own) are not weigh-ins.
+  // -> { avg, days, from, to } over the days in [fromISO, toISO], or null.
+  function weightDays(log, fromISO, toISO){
+    var byDay={}, order=[];
+    (log||[]).forEach(function(e){
+      if(!e || e.weightKg==null || !e.date) return;
+      var w=Number(e.weightKg); if(!isFinite(w) || w<=0) return;
+      var d=String(e.date).slice(0,10);
+      if((fromISO && d<fromISO) || (toISO && d>toISO)) return;
+      if(!byDay[d]){ byDay[d]={ t:0, n:0 }; order.push(d); }
+      byDay[d].t+=w; byDay[d].n++;
+    });
+    if(!order.length) return null;
+    order.sort();
+    var sum=0;
+    order.forEach(function(d){ sum+=byDay[d].t/byDay[d].n; });
+    return { avg:sum/order.length, days:order.length, from:order[0], to:order[order.length-1] };
+  }
+  // The weight to show, and how it moved. The week ends on the NEWEST weigh-in,
+  // not on today: a few days off the scale still leave a full week behind it
+  // instead of an empty window. Changes are week against week, so they add up
+  // with the figure above them rather than being measured from one morning:
+  //   cur   = the 7 days ending on the newest weigh-in
+  //   start = the first 7 days from the first weigh-in
+  //   month = cur against the week ending on the last weigh-in before the 1st
+  //           (in a first month: against that month's first week); null when
+  //           this month has no weigh-in, as before.
+  // `newest` is the newest weigh-in row, to date the figure by.
+  function weightWeek(log, todayISOstr){
+    var rows=(log||[]).filter(function(e){
+      return e && e.weightKg!=null && e.date && isFinite(Number(e.weightKg)) && Number(e.weightKg)>0;
+    });
+    if(!rows.length) return null;
+    var seen={}, dates=[], newest=null;
+    rows.forEach(function(e){
+      var d=String(e.date).slice(0,10);
+      if(!seen[d]){ seen[d]=true; dates.push(d); }
+      var k=d+"|"+String(e.ts||""), nk=newest ? String(newest.date).slice(0,10)+"|"+String(newest.ts||"") : "";
+      if(!newest || k>nk) newest=e;
+    });
+    dates.sort();
+    var first=dates[0], last=dates[dates.length-1];
+    var cur=weightDays(rows, addDaysISO(last,-6), last);
+    var start=weightDays(rows, first, addDaysISO(first,6));
+    var month=null;
+    if(todayISOstr){
+      var m1=String(todayISOstr).slice(0,7)+"-01";
+      if(last>=m1){
+        var before=null, inMonth=null;
+        dates.forEach(function(d){ if(d<m1) before=d; else if(!inMonth) inMonth=d; });
+        var base = before ? weightDays(rows, addDaysISO(before,-6), before)
+                          : weightDays(rows, inMonth, addDaysISO(inMonth,6));
+        if(base) month=cur.avg-base.avg;
+      }
+    }
+    return { cur:cur.avg, days:cur.days, from:cur.from, to:cur.to, newest:newest,
+             start:start.avg, diff:cur.avg-start.avg,
+             pct: start.avg>0 ? (cur.avg-start.avg)/start.avg*100 : 0,
+             month:month, weighedDays:dates.length };
+  }
 
   // Peptide cycle progress. cfg:{cycleDays,cycleStart}. Returns null if no start.
   // Days stay the unit a cycle is measured in; weeks ride along because that is
@@ -2904,7 +2970,7 @@ var DOMAIN = (function(){
     conditionEpisodes:conditionEpisodes, openConditions:openConditions, conditionSpans:conditionSpans,
     normName:normName, nameScore:nameScore, similarCompounds:similarCompounds,
     chartWindow:chartWindow, bpWindowStats:bpWindowStats, bpAverage:bpAverage, weightWindowStats:weightWindowStats,
-    fieldSpan:fieldSpan,
+    fieldSpan:fieldSpan, weightDays:weightDays, weightWeek:weightWeek,
     gluToMgdl:gluToMgdl, gluFromMgdl:gluFromMgdl, gluTagFor:gluTagFor, gluWindowStats:gluWindowStats,
     gluTypicalRange:gluTypicalRange, GLU_TAGS:GLU_TAGS,
     describe:describe, stripDescribed:stripDescribed, symptomParts:symptomParts, SITE_CODES:SITE_CODES,
@@ -4436,9 +4502,11 @@ var UI = (function(){
     function noonMs(iso){ return new Date(iso+"T12:00:00").getTime(); }
     // each series spans only the rows that actually carry it, so a tape-only
     // entry never reads as the current weight and vice versa
-    var wSpan=DOMAIN.fieldSpan(st.weightLog, "weightKg"), gSpan=DOMAIN.fieldSpan(st.weightLog, "waistCm");
+    // The weight on show is the week's mean, not the last morning; the waist is
+    // measured rarely and stays its latest reading.
+    var wWeek=DOMAIN.weightWeek(st.weightLog, todayISO()), gSpan=DOMAIN.fieldSpan(st.weightLog, "waistCm");
     // the filter is only a filter when there are two series to choose between
-    var bothSeries = !!(wSpan && gSpan);
+    var bothSeries = !!(wWeek && gSpan);
     function serChip(key, on, label, color){
       return '<button type="button" class="pill wSer" data-s="'+key+'" style="cursor:pointer;border:0;background:'
         +(on?color+PAL.tintA:'var(--soft)')+';color:'+(on?color:'var(--muted)')+'">'+esc(label)+'</button>';
@@ -4451,21 +4519,20 @@ var UI = (function(){
         + '<div id="chartHolder">'+CHART.render(chartLog, {showWeight:weightShow.w, showWaist:weightShow.g, illness:illSpansFor(chartLog,"date",win),
             minX:win.from?noonMs(win.from)-43200000:null, maxX:win.to?noonMs(win.to)+43200000:null})+'</div>';
     if(st.weightLog.length){
-      var col = (wSpan&&wSpan.diff>0)?"var(--bad)":"var(--good)";
+      var col = (wWeek&&wWeek.diff>0)?"var(--bad)":"var(--good)";
       html+='<div class="legend">'
           + (illSpansFor(chartLog,"date",win).length?'<span><i style="background:'+illColor(null)+'59"></i>'+esc(I18N.t("ill.legend"))+'</span>':'')
-          + (weightShow.w&&wSpan?'<span>'+esc(I18N.t("weight.legendDose"))+'</span>':'')
+          + (weightShow.w&&wWeek?'<span>'+esc(I18N.t("weight.legendDose"))+'</span>':'')
           + (weightShow.g&&gSpan?'<span style="color:'+PAL.series.waist+'">'+esc(I18N.t("weight.legendWaist"))+'</span>':'')
           + '</div>'
           + '<div class="stats" style="margin-top:12px">';
-      if(wSpan){
-        html+='<div class="stat"><span class="k">'+esc(I18N.t("common.weight"))+'</span><span class="v">'+fmtNum(wSpan.cur,1)+' kg</span></div>'
-            + '<div class="stat"><span class="k">'+esc(I18N.t("weight.total"))+'</span><span class="v" style="color:'+col+'">'+(wSpan.diff>0?"+":"")+fmtNum(wSpan.diff,1)+' kg</span></div>'
-            + '<div class="stat"><span class="k">'+esc(I18N.t("weight.totalPct"))+'</span><span class="v" style="color:'+col+'">'+(wSpan.pct>0?"+":"")+fmtNum(wSpan.pct,1)+'%</span></div>';
-        var mc = DOMAIN.monthChange(st.weightLog, "weightKg", todayISO());
-        if(mc){
-          var mCol = mc.diff<=0?"var(--good)":"var(--bad)";
-          html+='<div class="stat"><span class="k">'+esc(I18N.t("weight.month"))+'</span><span class="v" style="color:'+mCol+'">'+(mc.diff>0?"+":"")+fmtNum(mc.diff,1)+' kg</span></div>';
+      if(wWeek){
+        html+='<div class="stat"><span class="k">'+weightLabelHTML(I18N.t("common.weight"), wWeek)+'</span><span class="v">'+fmtNum(wWeek.cur,1)+' kg</span></div>'
+            + '<div class="stat"><span class="k">'+esc(I18N.t("weight.total"))+'</span><span class="v" style="color:'+col+'">'+(wWeek.diff>0?"+":"")+fmtNum(wWeek.diff,1)+' kg</span></div>'
+            + '<div class="stat"><span class="k">'+esc(I18N.t("weight.totalPct"))+'</span><span class="v" style="color:'+col+'">'+(wWeek.pct>0?"+":"")+fmtNum(wWeek.pct,1)+'%</span></div>';
+        if(wWeek.month!=null){
+          var mCol = wWeek.month<=0?"var(--good)":"var(--bad)";
+          html+='<div class="stat"><span class="k">'+esc(I18N.t("weight.month"))+'</span><span class="v" style="color:'+mCol+'">'+(wWeek.month>0?"+":"")+fmtNum(wWeek.month,1)+' kg</span></div>';
         }
       }
       if(gSpan){
@@ -4529,14 +4596,14 @@ var UI = (function(){
     }
 
     // BMI — display only; pulls weight from the log and height/age/sex from Settings
-    var bmiW = wSpan ? wSpan.cur : null;
+    var bmiW = wWeek ? wWeek.cur : null;
     var bmiH = st.profile.heightCm;
     var bmiBody = (bmiW==null) ? '<div class="empty">'+esc(I18N.t("bmi.needWeight"))+'</div>'
                 : (!bmiH)      ? '<div class="empty">'+esc(I18N.t("bmi.setHeight"))+'</div>'
                 :                renderBMI(bmiH, bmiW);
     html+='<div class="card"><h2>'+esc(I18N.t("bmi.title"))+'</h2>'
       +'<p class="sub">'+esc(I18N.t("bmi.autoSub"))+'</p>'
-      +((bmiW!=null&&bmiH)?'<p class="tiny muted" style="margin:0 0 8px">'+esc(I18N.t("bmi.usingWeight"))+': <b>'+fmtNum(bmiW,1)+' kg</b></p>':'')
+      +((bmiW!=null&&bmiH)?'<p class="tiny muted" style="margin:0 0 8px">'+esc(I18N.t("bmi.usingWeight"))+': <b>'+fmtNum(bmiW,1)+' kg</b> \u00b7 '+esc(weightAvgTag(wWeek))+'</p>':'')
       +'<div id="bmiResult">'+bmiBody+'</div>'
       +'</div>';
 
@@ -7090,6 +7157,16 @@ var UI = (function(){
   // thought about as the day's figure. This says the day's figure out loud,
   // right under the number being typed, so nobody has to trust their own
   // arithmetic about what went in. Empty unless the dose really is split.
+  // Says which average the weight figure is: a full week, or as many days as
+  // there were. Short enough to ride beside "Waga" in a tile's label.
+  function weightAvgTag(ww){
+    if(!ww) return "";
+    return ww.days>=7 ? I18N.t("weight.avg7") : I18N.plural("weight.avgOf", ww.days);
+  }
+  function weightLabelHTML(label, ww){
+    var tag=weightAvgTag(ww);
+    return esc(label)+(tag?' <span style="font-weight:500">\u00b7 '+esc(tag)+'</span>':'');
+  }
   function dayTotalHTML(st, sub, dose){
     var dt=DOMAIN.doseDayTotal(dose, substPerDay(st, sub), substTimes(st, sub));
     if(!dt) return "";
@@ -8360,17 +8437,17 @@ var UI = (function(){
       +(gL?statDate(DOMAIN.localDayISO(gL.ts), gL.ts):'')+'</a>';
     // Each figure is dated by the row it came from, not by the newest entry:
     // a tape-measure-only day must not date the weight, nor hide it.
-    var wl=st.weightLog||[], wSpan=DOMAIN.fieldSpan(wl,"weightKg"), gSpan=DOMAIN.fieldSpan(wl,"waistCm");
-    var curW=wSpan?wSpan.cur:null;
+    // The weight is the week's mean, dated by the newest weigh-in behind it.
+    var wl=st.weightLog||[], wWeek=DOMAIN.weightWeek(wl, today), gSpan=DOMAIN.fieldSpan(wl,"waistCm");
+    var curW=wWeek?wWeek.cur:null;
     var wtxt=curW!=null?fmtNum(curW,1)+" kg":I18N.t("pulpit.noData");
     // month-to-date + total deltas on their own line, each coloured by its own sign
     function dSpan(lbl,v){ return '<span style="color:'+(v<=0?"var(--good)":"var(--bad)")+'">'+esc(lbl)+' '+(v>0?"+":"")+fmtNum(v,1)+'</span>'; }
     var wDeltas='';
-    if(wSpan && wSpan.n>1){
-      var wmc=DOMAIN.monthChange(wl, "weightKg", today);
-      wDeltas='<span class="muted tiny" style="font-weight:600;white-space:nowrap">'+(wmc?dSpan(I18N.t("pulpit.monthShort"),wmc.diff)+' · ':'')+dSpan(I18N.t("pulpit.totalShort"),wSpan.diff)+'</span>';
+    if(wWeek && wWeek.weighedDays>1){
+      wDeltas='<span class="muted tiny" style="font-weight:600;white-space:nowrap">'+(wWeek.month!=null?dSpan(I18N.t("pulpit.monthShort"),wWeek.month)+' · ':'')+dSpan(I18N.t("pulpit.totalShort"),wWeek.diff)+'</span>';
     }
-    html+='<a class="stat" href="#weight"><span class="k">'+esc(I18N.t("pulpit.weight"))+'</span><span class="v" style="font-size:18px">'+wtxt+'</span>'+wDeltas+(wSpan?statDate(wSpan.newest.date, wSpan.newest.ts):'')+'</a>';
+    html+='<a class="stat" href="#weight"><span class="k">'+weightLabelHTML(I18N.t("pulpit.weight"), wWeek)+'</span><span class="v" style="font-size:18px">'+wtxt+'</span>'+wDeltas+(wWeek?statDate(wWeek.newest.date, wWeek.newest.ts):'')+'</a>';
     if(gSpan){
       var watxt=fmtNum(gSpan.cur,1)+" cm", wacol="var(--ink)";
       if(gSpan.n>1){ wacol=gSpan.diff<=0?"var(--good)":"var(--bad)"; watxt+=" ("+(gSpan.diff>0?"+":"")+fmtNum(gSpan.diff,1)+")"; }
@@ -8386,7 +8463,7 @@ var UI = (function(){
       +(todayCk?statDate(DOMAIN.localDayISO(todayCk.ts), todayCk.ts):'')+'</a>';
     var bmiV=DOMAIN.bmi(curW, st.profile.heightCm);
     if(bmiV){ var cat=DOMAIN.bmiCategory(bmiV);
-      html+='<a class="stat" href="#weight"><span class="k">'+esc(I18N.t("pulpit.bmi"))+'</span><span class="v" style="color:'+PAL.bmi[cat.band]+'">'+fmtNum(bmiV,1)+'</span>'+(wSpan?statDate(wSpan.newest.date, wSpan.newest.ts):'')+'</a>'; }
+      html+='<a class="stat" href="#weight"><span class="k">'+esc(I18N.t("pulpit.bmi"))+'</span><span class="v" style="color:'+PAL.bmi[cat.band]+'">'+fmtNum(bmiV,1)+'</span>'+(wWeek?statDate(wWeek.newest.date, wWeek.newest.ts):'')+'</a>'; }
     else { html+='<a class="stat" href="#weight"><span class="k">'+esc(I18N.t("pulpit.bmi"))+'</span><span class="v muted" style="font-size:13px">'+esc(I18N.t("pulpit.bmiNeed"))+'</span></a>'; }
     html+='</div></div>';
 

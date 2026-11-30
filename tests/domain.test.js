@@ -535,6 +535,95 @@ test("weightWindowStats ignores entries that carry no weight", function () {
   assert.strictEqual(DOMAIN.weightWindowStats([{ date: "2026-08-04", waistCm: 98 }]), null);
 });
 
+// ---- weightWeek: the weight on show is a mean over days ----
+
+function near(a, b) { return Math.abs(a - b) < 1e-9; }
+// A newest-first log of one weigh-in a day, `kgs` oldest first.
+function daily(fromISO, kgs) {
+  var out = [], d = new Date(fromISO + "T12:00:00");
+  kgs.forEach(function (kg) {
+    var m = d.getMonth() + 1, day = d.getDate();
+    out.push(wEntry(d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day, kg));
+    d.setDate(d.getDate() + 1);
+  });
+  return out.reverse();
+}
+
+test("weightDays: two weigh-ins on one day count as that day's mean", function () {
+  var r = DOMAIN.weightDays([wEntry("2026-11-02", 90), wEntry("2026-11-02", 92), wEntry("2026-11-01", 88)],
+                            "2026-11-01", "2026-11-02");
+  assert.strictEqual(r.days, 2);
+  assert.ok(near(r.avg, (91 + 88) / 2));     // NOT (90+92+88)/3
+});
+
+test("weightDays: tape-only rows are not weigh-ins; nothing in range is null", function () {
+  var r = DOMAIN.weightDays([{ date: "2026-11-02", waistCm: 98 }, wEntry("2026-11-01", 88)], null, null);
+  assert.strictEqual(r.days, 1);
+  assert.ok(near(r.avg, 88));
+  assert.strictEqual(DOMAIN.weightDays([{ date: "2026-11-02", waistCm: 98 }], null, null), null);
+  assert.strictEqual(DOMAIN.weightDays([wEntry("2026-10-01", 90)], "2026-11-01", "2026-11-07"), null);
+});
+
+test("weightWeek: the figure is the mean of the 7 days ending on the newest weigh-in", function () {
+  // 10 days, 100 down to 91: the last 7 are 97..91
+  var w = DOMAIN.weightWeek(daily("2026-11-01", [100, 99, 98, 97, 96, 95, 94, 93, 92, 91]), "2026-11-10");
+  assert.strictEqual(w.days, 7);
+  assert.ok(near(w.cur, 94));                 // (97+96+95+94+93+92+91)/7
+  assert.strictEqual(w.from, "2026-11-04");
+  assert.strictEqual(w.to, "2026-11-10");
+  assert.strictEqual(w.newest.date, "2026-11-10");
+  assert.strictEqual(w.weighedDays, 10);
+});
+
+test("weightWeek: days off the scale do not empty the week", function () {
+  // last weigh-in on the 7th, today the 12th: still a full week behind it
+  var w = DOMAIN.weightWeek(daily("2026-11-01", [91, 92, 93, 94, 95, 96, 97]), "2026-11-12");
+  assert.strictEqual(w.days, 7);
+  assert.ok(near(w.cur, 94));
+});
+
+test("weightWeek: a short week averages what is there and says how many days", function () {
+  var w = DOMAIN.weightWeek(daily("2026-11-01", [90, 92, 91, 93]), "2026-11-04");
+  assert.strictEqual(w.days, 4);
+  assert.ok(near(w.cur, 91.5));
+});
+
+test("weightWeek: changes are week against week", function () {
+  // first week 100..94 (mean 97), last week 90..84 (mean 87)
+  var kgs = [100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84];
+  var w = DOMAIN.weightWeek(daily("2026-10-01", kgs), "2026-10-17");
+  assert.ok(near(w.start, 97));
+  assert.ok(near(w.cur, 87));
+  assert.ok(near(w.diff, -10));
+  assert.ok(near(w.pct, -10 / 97 * 100));
+});
+
+test("weightWeek: the month change is against the week before the 1st", function () {
+  // Oct 25..31 at 95, Nov 1..3 at 92: base week = Oct 25..31 (95), cur = Oct 28..Nov 3
+  var log = daily("2026-10-25", [95, 95, 95, 95, 95, 95, 95, 92, 92, 92]);
+  var w = DOMAIN.weightWeek(log, "2026-11-03");
+  assert.ok(near(w.cur, (95 * 4 + 92 * 3) / 7));
+  assert.ok(near(w.month, (95 * 4 + 92 * 3) / 7 - 95));
+});
+
+test("weightWeek: no weigh-in this month means no month change", function () {
+  var w = DOMAIN.weightWeek(daily("2026-10-20", [95, 94, 93]), "2026-11-05");
+  assert.strictEqual(w.month, null);
+});
+
+test("weightWeek: a first month is measured against its own first week", function () {
+  var w = DOMAIN.weightWeek(daily("2026-11-01", [96, 96, 96, 96, 96, 96, 96, 94, 94, 94]), "2026-11-10");
+  assert.ok(near(w.month, w.cur - 96));
+});
+
+test("weightWeek: no weights at all is null; tape-only rows are ignored", function () {
+  assert.strictEqual(DOMAIN.weightWeek([], "2026-11-01"), null);
+  assert.strictEqual(DOMAIN.weightWeek([{ date: "2026-11-01", waistCm: 98 }], "2026-11-01"), null);
+  var w = DOMAIN.weightWeek([{ date: "2026-11-03", waistCm: 97 }, wEntry("2026-11-02", 90)], "2026-11-03");
+  assert.strictEqual(w.newest.date, "2026-11-02");
+  assert.strictEqual(w.days, 1);
+});
+
 // ---- fieldSpan: current / first / change for one field of a newest-first log ----
 
 test("fieldSpan: reads cur, first, diff and pct off a newest-first log", function () {
