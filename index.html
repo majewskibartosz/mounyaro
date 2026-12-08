@@ -621,7 +621,7 @@
 /* Which build this page is. Kept in step with CACHE in sw.js on every release
    and shown in the footer, so "am I looking at the new version?" is answered by
    reading it rather than by comparing what moved on the screen. */
-var BUILD = "mj-v213";
+var BUILD = "mj-v214";
 /* =========================================================================
    I18N — Polish + English dictionary
    ========================================================================= */
@@ -1071,6 +1071,13 @@ var I18N = (function(){
     "weight.waist":{pl:"Obwód pasa",en:"Waist"},
     "weight.waistTotal":{pl:"Zmiana pasa",en:"Waist change"},
     "weight.avg7":{pl:"śr. 7 dni",en:"7-day avg"},
+    "weight.fromToggle":{pl:"Licz od daty",en:"Count from date"},
+    "weight.fromPick":{pl:"Wybierz datę",en:"Pick a date"},
+    "weight.fromNone":{pl:"Brak ważeń od {d}.",en:"No weigh-ins since {d}."},
+    "weight.sinceTotal":{pl:"Zmiana od {d}",en:"Change since {d}"},
+    "weight.sinceTotalPct":{pl:"Zmiana od {d} (%)",en:"Change since {d} (%)"},
+    "weight.sinceWaist":{pl:"Zmiana pasa od {d}",en:"Waist change since {d}"},
+    "pulpit.sinceShort":{pl:"od {d}",en:"since {d}"},
     "weight.avgOf":{pl:"śr. z {n} dnia|śr. z {n} dni|śr. z {n} dni",en:"avg of {n} day|avg of {n} days"},
     "weight.legendWaist":{pl:"Przerywana linia = obwód pasa (cm, prawa oś)",en:"Dashed line = waist (cm, right axis)"},
     "corr.waist":{pl:"Obwód pasa",en:"Waist"},
@@ -2650,6 +2657,13 @@ var DOMAIN = (function(){
   //           (in a first month: against that month's first week); null when
   //           this month has no weigh-in, as before.
   // `newest` is the newest weigh-in row, to date the figure by.
+  // Entries on or after fromISO, in the order given; every entry, whatever it
+  // measured, so a tape-only row is kept or dropped by its date like any other.
+  // No date means the whole log.
+  function logSince(log, fromISO){
+    if(!fromISO) return (log||[]).slice();
+    return (log||[]).filter(function(e){ return e && e.date && String(e.date).slice(0,10)>=fromISO; });
+  }
   function weightWeek(log, todayISOstr){
     var rows=(log||[]).filter(function(e){
       return e && e.weightKg!=null && e.date && isFinite(Number(e.weightKg)) && Number(e.weightKg)>0;
@@ -2970,7 +2984,7 @@ var DOMAIN = (function(){
     conditionEpisodes:conditionEpisodes, openConditions:openConditions, conditionSpans:conditionSpans,
     normName:normName, nameScore:nameScore, similarCompounds:similarCompounds,
     chartWindow:chartWindow, bpWindowStats:bpWindowStats, bpAverage:bpAverage, weightWindowStats:weightWindowStats,
-    fieldSpan:fieldSpan, weightDays:weightDays, weightWeek:weightWeek,
+    fieldSpan:fieldSpan, weightDays:weightDays, weightWeek:weightWeek, logSince:logSince,
     gluToMgdl:gluToMgdl, gluFromMgdl:gluFromMgdl, gluTagFor:gluTagFor, gluWindowStats:gluWindowStats,
     gluTypicalRange:gluTypicalRange, GLU_TAGS:GLU_TAGS,
     describe:describe, stripDescribed:stripDescribed, symptomParts:symptomParts, SITE_CODES:SITE_CODES,
@@ -2991,6 +3005,9 @@ var STORE = (function(){
     return {
       schemaVersion:1,
       settings:{ lang:"pl", theme:"light", lastDark:"mounyaroDark", currency:"PLN", showDoseWeeks:true, showMounjaroTab:true, showDoseBackfill:false, bpSeries:false, goldenDose:{enabled:false, extraClicks:8},
+        // count weight progress from this day (e.g. the start of training); the
+        // date is kept while switched off so turning it back on needs no retyping
+        weightFrom:{ on:false, date:null },
         penCosts:{ "2.5":null, "5":null, "7.5":null, "10":null, "12.5":null, "15":null },
         travel:{ currency:"", rate:null, dose:null, tripValue:null, tripUnit:"weeks", penCosts:{ "2.5":null, "5":null, "7.5":null, "10":null, "12.5":null, "15":null } },
         fxAuto:false, fx:{ base:"", rates:null, fetchedAt:null, updated:"" },
@@ -4496,7 +4513,10 @@ var UI = (function(){
     + pageHead("weight.title");
 
     // chart card (on top); the range bar narrows to a day window and ‹ › page it
-    var win=DOMAIN.chartWindow(st.weightLog, "date", weightRange.days, weightRange.offset, todayISO());
+    // Every figure on this card counts from the chosen date when that is on;
+    // the history further down always lists everything.
+    var wb=weightBasis(st), wFrom=wb.from, wfCfg=st.settings.weightFrom||{on:false,date:null};
+    var win=DOMAIN.chartWindow(wb.log, "date", weightRange.days, weightRange.offset, todayISO());
     weightRange.offset=win.offset;   // keep state in sync with the clamp
     var chartLog=win.entries;
     function noonMs(iso){ return new Date(iso+"T12:00:00").getTime(); }
@@ -4504,20 +4524,32 @@ var UI = (function(){
     // entry never reads as the current weight and vice versa
     // The weight on show is the week's mean, not the last morning; the waist is
     // measured rarely and stays its latest reading.
-    var wWeek=DOMAIN.weightWeek(st.weightLog, todayISO()), gSpan=DOMAIN.fieldSpan(st.weightLog, "waistCm");
+    var wWeek=DOMAIN.weightWeek(wb.log, todayISO()), gSpan=DOMAIN.fieldSpan(wb.log, "waistCm");
     // the filter is only a filter when there are two series to choose between
     var bothSeries = !!(wWeek && gSpan);
     function serChip(key, on, label, color){
       return '<button type="button" class="pill wSer" data-s="'+key+'" style="cursor:pointer;border:0;background:'
         +(on?color+PAL.tintA:'var(--soft)')+';color:'+(on?color:'var(--muted)')+'">'+esc(label)+'</button>';
     }
+    // "All" with a start date set begins on that date, not on the first point after it
+    var chartMinX = win.from ? noonMs(win.from)-43200000 : (wFrom ? noonMs(wFrom)-43200000 : null);
     html+='<div class="card">'+rangeHeader("weight.chartTitle","wRg",weightRange,win)
+        + '<div class="row" style="gap:10px;align-items:center;margin:0 0 10px;flex-wrap:wrap">'
+        +   '<label class="toggle" style="margin:0"><input type="checkbox" id="wFromOn"'+(wFrom?' checked':'')+'><span class="switch"></span>'
+        +   '<span>'+esc(I18N.t("weight.fromToggle"))+'</span></label>'
+        +   '<input type="date" id="wFromDate" value="'+esc(wfCfg.date||'')+'" style="width:auto;max-width:180px">'
+        + '</div>'
         + (bothSeries ? '<div class="row" style="gap:6px;margin:0 0 8px">'
             + serChip("w", weightShow.w, I18N.t("common.weight"), PAL.series.weight)
             + serChip("g", weightShow.g, I18N.t("weight.waist"), PAL.series.waist)
             + '</div>' : '')
-        + '<div id="chartHolder">'+CHART.render(chartLog, {showWeight:weightShow.w, showWaist:weightShow.g, illness:illSpansFor(chartLog,"date",win),
-            minX:win.from?noonMs(win.from)-43200000:null, maxX:win.to?noonMs(win.to)+43200000:null})+'</div>';
+        + '<div id="chartHolder">'+(wFrom && !wWeek && !gSpan
+            // a start date with nothing measured since: the chart's own "no
+            // entries yet, add your first" would be wrong -- there are entries,
+            // just none from that day on
+            ? '<div class="empty">'+esc(I18N.t("weight.fromNone").replace("{d}", fmtDate(wFrom)))+'</div>'
+            : CHART.render(chartLog, {showWeight:weightShow.w, showWaist:weightShow.g, illness:illSpansFor(chartLog,"date",win),
+            minX:chartMinX, maxX:win.to?noonMs(win.to)+43200000:null}))+'</div>';
     if(st.weightLog.length){
       var col = (wWeek&&wWeek.diff>0)?"var(--bad)":"var(--good)";
       html+='<div class="legend">'
@@ -4528,8 +4560,8 @@ var UI = (function(){
           + '<div class="stats" style="margin-top:12px">';
       if(wWeek){
         html+='<div class="stat"><span class="k">'+weightLabelHTML(I18N.t("common.weight"), wWeek)+'</span><span class="v">'+fmtNum(wWeek.cur,1)+' kg</span></div>'
-            + '<div class="stat"><span class="k">'+esc(I18N.t("weight.total"))+'</span><span class="v" style="color:'+col+'">'+(wWeek.diff>0?"+":"")+fmtNum(wWeek.diff,1)+' kg</span></div>'
-            + '<div class="stat"><span class="k">'+esc(I18N.t("weight.totalPct"))+'</span><span class="v" style="color:'+col+'">'+(wWeek.pct>0?"+":"")+fmtNum(wWeek.pct,1)+'%</span></div>';
+            + '<div class="stat"><span class="k">'+esc(wFrom?I18N.t("weight.sinceTotal").replace("{d}",dayMonth(wFrom)):I18N.t("weight.total"))+'</span><span class="v" style="color:'+col+'">'+(wWeek.diff>0?"+":"")+fmtNum(wWeek.diff,1)+' kg</span></div>'
+            + '<div class="stat"><span class="k">'+esc(wFrom?I18N.t("weight.sinceTotalPct").replace("{d}",dayMonth(wFrom)):I18N.t("weight.totalPct"))+'</span><span class="v" style="color:'+col+'">'+(wWeek.pct>0?"+":"")+fmtNum(wWeek.pct,1)+'%</span></div>';
         if(wWeek.month!=null){
           var mCol = wWeek.month<=0?"var(--good)":"var(--bad)";
           html+='<div class="stat"><span class="k">'+esc(I18N.t("weight.month"))+'</span><span class="v" style="color:'+mCol+'">'+(wWeek.month>0?"+":"")+fmtNum(wWeek.month,1)+' kg</span></div>';
@@ -4538,7 +4570,7 @@ var UI = (function(){
       if(gSpan){
         var wCol = gSpan.diff<=0?"var(--good)":"var(--bad)";
         html+='<div class="stat"><span class="k">'+esc(I18N.t("weight.waist"))+'</span><span class="v">'+fmtNum(gSpan.cur,1)+' cm</span></div>'
-            + '<div class="stat"><span class="k">'+esc(I18N.t("weight.waistTotal"))+'</span><span class="v" style="color:'+wCol+'">'+(gSpan.diff>0?"+":"")+fmtNum(gSpan.diff,1)+' cm</span></div>';
+            + '<div class="stat"><span class="k">'+esc(wFrom?I18N.t("weight.sinceWaist").replace("{d}",dayMonth(wFrom)):I18N.t("weight.waistTotal"))+'</span><span class="v" style="color:'+wCol+'">'+(gSpan.diff>0?"+":"")+fmtNum(gSpan.diff,1)+' cm</span></div>';
       }
       html+='</div>';
       // extra row scoped to the visible day window (range selector active)
@@ -4644,6 +4676,20 @@ var UI = (function(){
     if($("#wCancel")) $("#wCancel").addEventListener("click",function(){ weightEdit=null; viewWeight(); });
     bindPager("wPg", function(){return weightPage;}, function(v){weightPage=v;}, viewWeight);
     bindRange("wRg", weightRange, viewWeight);
+    // "count from a date": switching on needs a date, and either control
+    // re-counts at once. The date survives switching off.
+    function wFromCfg(){ return st.settings.weightFrom || (st.settings.weightFrom={on:false,date:null}); }
+    if($("#wFromOn")) $("#wFromOn").addEventListener("change",function(){
+      var wf=wFromCfg(), d=$("#wFromDate").value||null;
+      if(this.checked && !d){ this.checked=false; toast(I18N.t("weight.fromPick")); $("#wFromDate").focus(); return; }
+      wf.on=this.checked; if(d) wf.date=d;
+      weightRange.offset=0; STORE.save(); viewWeight();
+    });
+    if($("#wFromDate")) $("#wFromDate").addEventListener("change",function(){
+      var wf=wFromCfg(); wf.date=this.value||null;
+      if(!wf.date) wf.on=false;
+      weightRange.offset=0; STORE.save(); viewWeight();
+    });
     // series filter chips; never allow both off — turning off the last one flips to the other
     $all(".wSer").forEach(function(b){ b.addEventListener("click",function(){
       var k=b.getAttribute("data-s"), o=(k==="w")?"g":"w";
@@ -7159,6 +7205,20 @@ var UI = (function(){
   // arithmetic about what went in. Empty unless the dose really is split.
   // Says which average the weight figure is: a full week, or as many days as
   // there were. Short enough to ride beside "Waga" in a tile's label.
+  // The day weight progress is counted from, when "count from a date" is on
+  // and a date is set; null means the whole history.
+  function weightFromISO(st){
+    var wf=st && st.settings && st.settings.weightFrom;
+    return (wf && wf.on && wf.date) ? wf.date : null;
+  }
+  // The slice of the weight log every figure is computed from. The history list
+  // never goes through here: it is the record, not a calculation.
+  function weightBasis(st){
+    var from=weightFromISO(st);
+    return { from:from, log:DOMAIN.logSince(st.weightLog, from) };
+  }
+  // "13.11" -- short enough for a tile, and the year is never in doubt here
+  function dayMonth(iso){ return iso ? iso.slice(8,10)+"."+iso.slice(5,7) : ""; }
   function weightAvgTag(ww){
     if(!ww) return "";
     return ww.days>=7 ? I18N.t("weight.avg7") : I18N.plural("weight.avgOf", ww.days);
@@ -8438,14 +8498,16 @@ var UI = (function(){
     // Each figure is dated by the row it came from, not by the newest entry:
     // a tape-measure-only day must not date the weight, nor hide it.
     // The weight is the week's mean, dated by the newest weigh-in behind it.
-    var wl=st.weightLog||[], wWeek=DOMAIN.weightWeek(wl, today), gSpan=DOMAIN.fieldSpan(wl,"waistCm");
+    // Counted from the start date chosen on the weight tab, when one is on.
+    var wbD=weightBasis(st), wl=wbD.log, wWeek=DOMAIN.weightWeek(wl, today), gSpan=DOMAIN.fieldSpan(wl,"waistCm");
     var curW=wWeek?wWeek.cur:null;
     var wtxt=curW!=null?fmtNum(curW,1)+" kg":I18N.t("pulpit.noData");
     // month-to-date + total deltas on their own line, each coloured by its own sign
-    function dSpan(lbl,v){ return '<span style="color:'+(v<=0?"var(--good)":"var(--bad)")+'">'+esc(lbl)+' '+(v>0?"+":"")+fmtNum(v,1)+'</span>'; }
+    function dSpan(lbl,v){ return '<span style="white-space:nowrap;color:'+(v<=0?"var(--good)":"var(--bad)")+'">'+esc(lbl)+' '+(v>0?"+":"")+fmtNum(v,1)+'</span>'; }
     var wDeltas='';
     if(wWeek && wWeek.weighedDays>1){
-      wDeltas='<span class="muted tiny" style="font-weight:600;white-space:nowrap">'+(wWeek.month!=null?dSpan(I18N.t("pulpit.monthShort"),wWeek.month)+' · ':'')+dSpan(I18N.t("pulpit.totalShort"),wWeek.diff)+'</span>';
+      // may break between the two parts ("since 13.11" is wider than "tot"), never inside one
+      wDeltas='<span class="muted tiny" style="font-weight:600">'+(wWeek.month!=null?dSpan(I18N.t("pulpit.monthShort"),wWeek.month)+' · ':'')+dSpan(wbD.from?I18N.t("pulpit.sinceShort").replace("{d}",dayMonth(wbD.from)):I18N.t("pulpit.totalShort"),wWeek.diff)+'</span>';
     }
     html+='<a class="stat" href="#weight"><span class="k">'+weightLabelHTML(I18N.t("pulpit.weight"), wWeek)+'</span><span class="v" style="font-size:18px">'+wtxt+'</span>'+wDeltas+(wWeek?statDate(wWeek.newest.date, wWeek.newest.ts):'')+'</a>';
     if(gSpan){

@@ -624,6 +624,43 @@ test("weightWeek: no weights at all is null; tape-only rows are ignored", functi
   assert.strictEqual(w.days, 1);
 });
 
+// ---- logSince: counting progress from a chosen date ----
+
+test("logSince: the start date itself is in, the day before is out", function () {
+  var log = [wEntry("2026-11-14", 90), wEntry("2026-11-13", 91), wEntry("2026-11-12", 92)];
+  assert.deepStrictEqual(Array.from(DOMAIN.logSince(log, "2026-11-13")).map(function (e) { return e.date; }),
+    ["2026-11-14", "2026-11-13"]);
+});
+
+test("logSince: no date is the whole log; tape-only rows go by their date too", function () {
+  var log = [{ date: "2026-11-15", waistCm: 98 }, wEntry("2026-11-10", 92)];
+  assert.strictEqual(DOMAIN.logSince(log, null).length, 2);
+  assert.strictEqual(DOMAIN.logSince(null, "2026-11-13").length, 0);
+  var kept = DOMAIN.logSince(log, "2026-11-13");
+  assert.strictEqual(kept.length, 1);
+  assert.strictEqual(kept[0].waistCm, 98);
+});
+
+test("weightWeek on a log since a date: the start week begins on that date", function () {
+  // 24.04-style long history at 105, training from 13.11: 96 for a week, then 94
+  var log = daily("2026-11-01", [105, 105, 105, 105, 105, 105, 105, 105, 105, 105, 105, 105,
+                                 96, 96, 96, 96, 96, 96, 96, 94, 94, 94, 94, 94, 94, 94]);
+  var all = DOMAIN.weightWeek(log, "2026-11-26");
+  var since = DOMAIN.weightWeek(DOMAIN.logSince(log, "2026-11-13"), "2026-11-26");
+  assert.ok(near(all.start, 105));
+  assert.ok(near(since.start, 96));          // first 7 days from 13.11
+  assert.ok(near(since.cur, 94));
+  assert.ok(near(since.diff, -2));
+});
+
+test("weightWeek on a log since a date: a short run never reaches back past it", function () {
+  // three days since the start; the 7-day window would otherwise take 105s in
+  var log = daily("2026-11-06", [105, 105, 105, 105, 105, 105, 105, 96, 95, 94]);
+  var since = DOMAIN.weightWeek(DOMAIN.logSince(log, "2026-11-13"), "2026-11-15");
+  assert.strictEqual(since.days, 3);
+  assert.ok(near(since.cur, 95));
+});
+
 // ---- fieldSpan: current / first / change for one field of a newest-first log ----
 
 test("fieldSpan: reads cur, first, diff and pct off a newest-first log", function () {

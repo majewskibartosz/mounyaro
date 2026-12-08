@@ -385,3 +385,22 @@ test("peptide migration hands out a distinct tone per blend", function () {
   assert.strictEqual(new Set(tones).size, 3, "two blends must never share an identity slot");
   tones.forEach(function (t) { assert.match(t, /^p[1-8]$/); });
 });
+
+test("migration: a backup without weightFrom loads switched off; a set one round-trips", function () {
+  var ls = harness.fakeLocalStorage();
+  ls.setItem(KEY, JSON.stringify({ schemaVersion: 1, settings: { lang: "pl" }, weightLog: [] }));
+  var STORE = harness.loadStore(ls);
+  STORE.load();
+  assert.strictEqual(STORE.state.settings.weightFrom.on, false);
+  assert.strictEqual(STORE.state.settings.weightFrom.date, null);
+
+  var ls2 = harness.fakeLocalStorage();
+  ls2.setItem(KEY, JSON.stringify({ schemaVersion: 1,
+    settings: { weightFrom: { on: true, date: "2026-11-13" } }, weightLog: [] }));
+  var S2 = harness.loadStore(ls2);
+  S2.load();
+  S2.save();
+  var back = JSON.parse(ls2.getItem(KEY));
+  assert.strictEqual(back.settings.weightFrom.on, true);
+  assert.strictEqual(back.settings.weightFrom.date, "2026-11-13");
+});
