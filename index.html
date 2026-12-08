@@ -621,7 +621,7 @@
 /* Which build this page is. Kept in step with CACHE in sw.js on every release
    and shown in the footer, so "am I looking at the new version?" is answered by
    reading it rather than by comparing what moved on the screen. */
-var BUILD = "mj-v214";
+var BUILD = "mj-v215";
 /* =========================================================================
    I18N — Polish + English dictionary
    ========================================================================= */
@@ -1012,9 +1012,8 @@ var I18N = (function(){
     "common.saved":{pl:"Zapisano ✓",en:"Saved ✓"},
 
     "weight.title":{pl:"Dziennik wagi",en:"Weight log"},
-    "weight.sub":{pl:"Zapisuj wagę, obwód pasa i powiązaną dawkę Mounjaro — wystarczy jedno z dwóch. Wszystko zostaje na Twoim urządzeniu.",
-                  en:"Log your weight, your waist and the Mounjaro dose at that time — either measurement on its own is enough. Everything stays on your device."},
-    "weight.doseMg":{pl:"Dawka (mg)",en:"Dose (mg)"},
+    "weight.sub":{pl:"Zapisuj wagę i obwód pasa — wystarczy jedno z dwóch. Wszystko zostaje na Twoim urządzeniu.",
+                  en:"Log your weight and your waist — either on its own is enough. Everything stays on your device."},
     "weight.add":{pl:"Dodaj wpis",en:"Add entry"},
     "weight.needValue":{pl:"Podaj wagę albo obwód pasa",en:"Enter a weight or a waist measurement"},
     "weight.chartTitle":{pl:"Trend wagi",en:"Weight trend"},
@@ -3017,7 +3016,9 @@ var STORE = (function(){
         // so rolling one up stores an explicit false and survives a reload too.
         panelOpen:{} },
       profile:{ heightCm:null, weightKg:null, age:null, sex:null },
-      weightLog:[],        // {id,date,weightKg,waistCm,doseMg,note}; ts (optional) = exact time when given.
+      weightLog:[],        // {id,date,weightKg,waistCm,note}; ts (optional) = exact time when given.
+                           // doseMg only on old entries: the dose is the injection log's
+                           // business, and the form no longer asks for it.
                            // weightKg and waistCm are each optional -- a row may
                            // be a weigh-in, a tape measure, or both, but not neither
       calc:{ costPerPen:null, strengthMg:null, intervalDays:7, baseDose:null, cycleLen:1, pattern:[1],
@@ -4506,9 +4507,6 @@ var UI = (function(){
       for(var wi=0;wi<st.weightLog.length;wi++){ if(st.weightLog[wi].id===weightEdit){ editing=st.weightLog[wi]; break; } }
       if(!editing) weightEdit=null;
     }
-    // default the dose to the most recently injected Mounjaro dose
-    var lastD = DOMAIN.lastDoseAsOf(st, "mounjaro");
-    var last = lastD ? lastD.dose : null;
     var html=''
     + pageHead("weight.title");
 
@@ -4520,6 +4518,12 @@ var UI = (function(){
     weightRange.offset=win.offset;   // keep state in sync with the clamp
     var chartLog=win.entries;
     function noonMs(iso){ return new Date(iso+"T12:00:00").getTime(); }
+    // A point is coloured by a dose only when the entry itself carries one --
+    // old entries, from when the form asked. Nothing is borrowed from the
+    // injection log: the app cannot tell which compound would count (Mounjaro,
+    // Retatrutide, ...), and the last Mounjaro dose never expires, so a point
+    // weighed on something else would be painted with a dose no longer taken.
+    var anyDosed = chartLog.some(function(e){ return e.weightKg!=null && e.doseMg!=null; });
     // each series spans only the rows that actually carry it, so a tape-only
     // entry never reads as the current weight and vice versa
     // The weight on show is the week's mean, not the last morning; the waist is
@@ -4554,7 +4558,7 @@ var UI = (function(){
       var col = (wWeek&&wWeek.diff>0)?"var(--bad)":"var(--good)";
       html+='<div class="legend">'
           + (illSpansFor(chartLog,"date",win).length?'<span><i style="background:'+illColor(null)+'59"></i>'+esc(I18N.t("ill.legend"))+'</span>':'')
-          + (weightShow.w&&wWeek?'<span>'+esc(I18N.t("weight.legendDose"))+'</span>':'')
+          + (weightShow.w&&wWeek&&anyDosed?'<span>'+esc(I18N.t("weight.legendDose"))+'</span>':'')
           + (weightShow.g&&gSpan?'<span style="color:'+PAL.series.waist+'">'+esc(I18N.t("weight.legendWaist"))+'</span>':'')
           + '</div>'
           + '<div class="stats" style="margin-top:12px">';
@@ -4595,7 +4599,6 @@ var UI = (function(){
     +     '<div class="field"><label>'+esc(I18N.t("common.time"))+' <span class="muted tiny">('+esc(I18N.t("common.optional"))+')</span></label><input type="time" id="wTime" value="'+(editing?(editing.ts?toLocalDT(editing.ts).slice(11,16):''):nowLocalDT().slice(11,16))+'"></div>'
     +     '<div class="field"><label>'+esc(I18N.t("bmi.weight"))+' <span class="muted tiny">('+esc(I18N.t("common.optional"))+')</span></label><input type="number" inputmode="decimal" step="0.1" id="wKg" placeholder="80.0" value="'+(editing&&editing.weightKg!=null?esc(editing.weightKg):'')+'"></div>'
     +     '<div class="field"><label>'+esc(I18N.t("weight.waistCm"))+' <span class="muted tiny">('+esc(I18N.t("common.optional"))+')</span></label><input type="number" inputmode="decimal" step="0.5" id="wWaist" placeholder="100" value="'+(editing&&editing.waistCm!=null?esc(editing.waistCm):'')+'"></div>'
-    +     '<div class="field"><label>'+esc(I18N.t("weight.doseMg"))+' <span class="muted tiny">('+esc(I18N.t("common.optional"))+')</span></label><input type="number" inputmode="decimal" step="0.25" id="wDose" placeholder="7.5" value="'+(editing?(editing.doseMg!=null?esc(editing.doseMg):''):(last!=null?esc(last):''))+'"></div>'
     +   '</div>'
     +   '<div class="field"><label>'+esc(I18N.t("common.note"))+' <span class="muted tiny">('+esc(I18N.t("common.optional"))+')</span></label><input type="text" id="wNote" maxlength="80" value="'+(editing?esc(editing.note||""):'')+'"></div>'
     +   '<div class="row"><button class="btn" id="wAdd">'+esc(editing?I18N.t("common.update"):I18N.t("weight.add"))+'</button>'
@@ -4649,7 +4652,6 @@ var UI = (function(){
       // an entry has to measure something, but either one alone is a real
       // measurement -- the tape comes out on days the scale doesn't
       if(kg==null && waist==null){ toast(I18N.t("weight.needValue")); $("#wKg").focus(); return; }
-      var dose=$("#wDose").value===""?null:parseFloat($("#wDose").value);
       // optional time -> full timestamp, so injection-day markers can tell
       // whether the weigh-in happened before or after that day's shot
       var wTs=null;
@@ -4658,10 +4660,11 @@ var UI = (function(){
         if(!isNaN(wWhen.getTime())) wTs=wWhen.toISOString();
       }
       var fields={ date:$("#wDate").value||todayISO(), ts:wTs, weightKg:kg, waistCm:waist,
-                   doseMg:(dose==null||isNaN(dose))?null:dose, note:($("#wNote").value||"").trim() };
+                   note:($("#wNote").value||"").trim() };
       if(editing){
         editing.date=fields.date; editing.ts=fields.ts; editing.weightKg=fields.weightKg; editing.waistCm=fields.waistCm;
-        editing.doseMg=fields.doseMg; editing.note=fields.note;
+        // doseMg (old entries only) is left as it was: it is history, not a field
+        editing.note=fields.note;
         weightEdit=null;
       } else {
         fields.id=uid();
@@ -4672,7 +4675,7 @@ var UI = (function(){
       draftClear("weight");
       STORE.save(); toast(I18N.t("common.saved")); viewWeight();
     });
-    if(!editing) bindDraft("weight", ["wKg","wWaist","wDose","wNote","wDate","wTime"]);
+    if(!editing) bindDraft("weight", ["wKg","wWaist","wNote","wDate","wTime"]);
     if($("#wCancel")) $("#wCancel").addEventListener("click",function(){ weightEdit=null; viewWeight(); });
     bindPager("wPg", function(){return weightPage;}, function(v){weightPage=v;}, viewWeight);
     bindRange("wRg", weightRange, viewWeight);
